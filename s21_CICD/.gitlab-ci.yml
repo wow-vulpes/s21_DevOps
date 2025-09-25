@@ -1,0 +1,75 @@
+default:
+  tags:
+    - ubuntu
+
+stages:
+  - build
+  - test
+  - deploy
+  - notify
+
+build-job:
+  stage: build
+  script:
+    - cd src/SimpleBashUtils/src/cat
+    - make s21_cat
+    - cd ../grep
+    - make s21_grep
+
+  artifacts:
+    paths:
+    - src/SimpleBashUtils/src/cat/s21_cat
+    - src/SimpleBashUtils/src/grep/s21_grep
+    expire_in: 30 days
+
+test-clang:
+  stage: test
+  script:
+    - rm -rf src/SimpleBashUtils/src/cat/.clang-format
+    - rm -rf src/SimpleBashUtils/src/grep/.clang-format
+    - cp materials/linters/.clang-format src/SimpleBashUtils/src/cat
+    - cp materials/linters/.clang-format src/SimpleBashUtils/src/grep
+    - cd src/SimpleBashUtils/src/cat
+    - clang-format -n --Werror *.c *.h
+    - cd ../grep
+    - clang-format -n --Werror *.c *.h
+
+test-job:
+  stage: test
+  needs: [build-job, test-clang]
+  script:
+    - cd src/SimpleBashUtils/src/cat
+    - make tests | grep 'SUCCESS 6/6' || { echo 'FAIL'; exit 1; }
+    - cd ../grep
+    - make tests | grep 'SUCCESS 271/271' || { echo 'FAIL'; exit 1; }
+  after_script:
+    - echo "$CI_JOB_STATUS" > $CI_PROJECT_DIR/src/ci_status.txt
+  artifacts:
+    paths:
+      - $CI_PROJECT_DIR/src/ci_status.txt
+    expire_in: 1 hour
+
+deploy-prod:
+  stage: deploy
+  needs: [build-job, test-clang, test-job]
+  script:
+    - cd src
+    - sh deploy.sh
+  after_script:
+    - echo "$CI_JOB_STATUS" > $CI_PROJECT_DIR/src/cd_status.txt
+  artifacts:
+    paths:
+      - $CI_PROJECT_DIR/src/cd_status.txt
+    expire_in: 1 hour
+
+tg-notify:
+  stage: notify
+  when: always
+  dependencies:
+    - test-job
+    - deploy-prod
+  script:
+    - CI_STATUS=$(cat $CI_PROJECT_DIR/src/ci_status.txt || echo "failed")
+    - CD_STATUS=$(cat $CI_PROJECT_DIR/src/cd_status.txt || echo "failed")
+    - cd src
+    - sh tg.sh "$CI_STATUS" "$CD_STATUS"
